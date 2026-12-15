@@ -147,6 +147,21 @@ const PROJECTS = [
     rating: "",
   },
   {
+    title: "Капа щоночі",
+    category: "web",
+    description: {
+      en: "A small web app for tracking retainer wear: a 1.5-year schedule in three stages, a nightly check-in button, a calendar of worn and missed nights, and a no-miss streak. Works offline in the browser, no sign-up.",
+      ua: "Невеликий вебзастосунок для контролю носіння ретенційних кап: план на 1,5 року у три етапи, щоденна відмітка, календар одягнутих і пропущених ночей та серія без пропусків. Працює просто в браузері, без реєстрації.",
+    },
+    tags: ["HTML", "CSS", "JavaScript"],
+    video: "",
+    images: ["images/kappa/kappa_1.png"],
+    demo: "kappa/",
+    repo: "",
+    downloads: "",
+    rating: "",
+  },
+  {
     title: "Outside — Demo Trailer",
     category: "Global Game Jam",
     description: {

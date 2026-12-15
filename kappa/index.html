@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Капа щоночі</title>
+<meta name="description" content="Трекер ретенційних кап: план на 1,5 року, щоденні відмітки, календар і серія без пропусків.">
+<meta name="theme-color" content="#1f6f7a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Капа">
+<link rel="icon" href="../images/logo.png" type="image/png">
+<link rel="apple-touch-icon" href="../images/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Manrope:wght@400;600;700&display=swap">
+<style>
+:root{
+  --bg:#eef3f4; --surface:#ffffff; --ink:#14262b; --muted:#5d7277; --line:#d5e0e2;
+  --accent:#1f6f7a; --accent-ink:#ffffff; --upper:#2a6fdb; --lower:#8a4fd1; --ok:#1e9c62; --miss:#d2463c; --rest:#c7d3d6;
+  --font-display:"Unbounded",system-ui,sans-serif; --font-body:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#0d1719; --surface:#152326; --ink:#e3eef0; --muted:#8ea3a8; --line:#24383c;
+  --accent:#4fb3bf; --accent-ink:#06191c; --upper:#6ea2f5; --lower:#b88cf0; --ok:#3cc483; --miss:#f0685c; --rest:#2f4246; color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-body);font-size:15px;line-height:1.5;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+.wrap{max-width:460px;margin:0 auto;padding-inline:16px;padding-block:20px 40px;display:flex;flex-direction:column;gap:18px}
+h1,h2{font-family:var(--font-display);font-weight:700;margin:0;text-wrap:balance}
+h1{font-size:20px} h2{font-size:15px}
+.muted{color:var(--muted)}
+.back{font-size:13px;color:var(--muted);text-decoration:none;font-weight:600}
+.back:hover{color:var(--accent)}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.chip{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--muted)}
+.bar{height:6px;background:var(--line);border-radius:6px;overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--accent);border-radius:6px}
+.prog{display:flex;flex-direction:column;gap:6px;font-size:13px}
+.prog .row{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
+
+.tonight{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:22px 20px;display:flex;flex-direction:column;gap:16px;align-items:center;text-align:center}
+.tonight .label{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.tonight .what{font-family:var(--font-display);font-size:26px;font-weight:700;line-height:1.15}
+.tonight .what.upper{color:var(--upper)} .tonight .what.lower{color:var(--lower)} .tonight .what.rest{color:var(--muted)}
+.tonight svg{width:120px;height:72px}
+.btn{font:inherit;font-weight:700;border:0;border-radius:14px;padding:14px 20px;background:var(--accent);color:var(--accent-ink);cursor:pointer;width:100%;font-size:16px}
+.btn:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn.done{background:transparent;color:var(--ok);border:2px solid var(--ok)}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);font-weight:600}
+.note{font-size:13px;color:var(--muted);margin:0}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:100%}
+.stat{display:flex;flex-direction:column;gap:2px}
+.stat b{font-family:var(--font-display);font-size:18px;font-variant-numeric:tabular-nums}
+.stat span{font-size:12px;color:var(--muted)}
+
+.cal{display:flex;flex-direction:column;gap:10px}
+.calhead{display:flex;justify-content:space-between;align-items:center}
+.calhead button{font:inherit;background:var(--surface);border:1px solid var(--line);color:var(--ink);border-radius:10px;width:36px;height:36px;cursor:pointer;font-size:18px}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.dow{font-size:11px;text-align:center;color:var(--muted);font-weight:700}
+.day{aspect-ratio:1;max-width:100%;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--ink);font:inherit;font-size:13px;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:0;cursor:default}
+.day small{font-size:9px;font-weight:700;line-height:1}
+.day.out{color:var(--muted);opacity:.35}
+.day.req{border-color:var(--line);background:var(--surface);cursor:pointer}
+.day.req.upper small{color:var(--upper)} .day.req.lower small{color:var(--lower)}
+.day.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+.day.ok small{color:#fff!important}
+.day.miss{border-color:var(--miss);color:var(--miss)}
+.day.today{outline:2px solid var(--ink);outline-offset:1px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+
+details{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+summary{cursor:pointer;font-family:var(--font-display);font-size:14px;font-weight:700}
+ul.rules{margin:12px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:6px}
+ul.rules strong{color:var(--miss)}
+.form{display:flex;flex-direction:column;gap:14px;margin-top:12px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label,.field .lbl{font-size:13px;font-weight:700}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+input,select{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:100%}
+.setup{background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:22px 20px;display:flex;flex-direction:column;gap:14px}
+.confirm{display:flex;gap:8px}
+.msg{font-size:13px;color:var(--miss);margin:0}
+@media (prefers-reduced-motion:no-preference){.btn,.day{transition:background .15s,color .15s}}
+</style>
+</head>
+<body>
+
+<div class="wrap" id="app"></div>
+
+<script>
+(function(){
+const DOW=["Нд","Пн","Вт","Ср","Чт","Пт","Сб"];
+const DOW_FULL=["неділя","понеділок","вівторок","середа","четвер","пʼятниця","субота"];
+const MONTHS=["Січень","Лютий","Березень","Квітень","Травень","Червень","Липень","Серпень","Вересень","Жовтень","Листопад","Грудень"];
+const MONTHS_GEN=["січня","лютого","березня","квітня","травня","червня","липня","серпня","вересня","жовтня","листопада","грудня"];
+const KIND={upper:"Верхня капа",lower:"Нижня капа",rest:"Відпочинок"};
+const SHORT={upper:"В",lower:"Н"};
+const BACK=`<a class="back" href="../">← Sparky GSS</a>`;
+
+/* ---------- dates as local YYYY-MM-DD strings ---------- */
+const pad=n=>String(n).padStart(2,"0");
+const fmt=d=>d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+const parse=s=>{const [y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d)};
+const todayStr=()=>fmt(new Date());
+const addDays=(s,n)=>{const d=parse(s);d.setDate(d.getDate()+n);return fmt(d)};
+const daysIn=(y,m)=>new Date(y,m+1,0).getDate();
+const addMonths=(s,n)=>{const d=parse(s);const t=new Date(d.getFullYear(),d.getMonth()+n,1);t.setDate(Math.min(d.getDate(),daysIn(t.getFullYear(),t.getMonth())));return fmt(t)};
+const diffDays=(a,b)=>Math.round((parse(b)-parse(a))/864e5);
+
+/* ---------- schedule ---------- */
+function bounds(st){return{p2:addMonths(st.start,6),p3:addMonths(st.start,12),end:addMonths(st.start,18)}}
+function phaseOf(st,day){
+  if(day<st.start) return 0;
+  const b=bounds(st);
+  if(day<b.p2) return 1; if(day<b.p3) return 2; if(day<b.end) return 3; return 4;
+}
+/* Phase 1 alternates: tonight is the opposite of the last night actually worn, so a missed night doesn't flip the order. */
+function plan(st,day){
+  const ph=phaseOf(st,day);
+  if(ph===1){
+    const t=todayStr();
+    if(day>t&&phaseOf(st,t)===1){const k0=st.checks[t]||plan(st,t);return diffDays(t,day)%2===0?k0:(k0==="upper"?"lower":"upper");}
+    let last=null;
+    for(const k of Object.keys(st.checks)){ if(k<day && k>=st.start && phaseOf(st,k)===1 && (!last||k>last)) last=k; }
+    if(!last) return "upper";
+    return st.checks[last]==="upper"?"lower":"upper";
+  }
+  if(ph===2){
+    const w=parse(day).getDay();
+    if(w===st.weekUpper) return "upper"; if(w===st.weekLower) return "lower"; return "rest";
+  }
+  if(ph===3){
+    const d=parse(day), dim=daysIn(d.getFullYear(),d.getMonth());
+    if(d.getDate()===Math.min(st.monthUpper,dim)) return "upper";
+    if(d.getDate()===Math.min(st.monthLower,dim)) return "lower";
+    return "rest";
+  }
+  return "rest";
+}
+function stats(st){
+  const today=todayStr(), b=bounds(st);
+  let streak=0, missed=0, worn=Object.keys(st.checks).length;
+  const stop=today<b.end?today:b.end;
+  let broken=false;
+  for(let d=addDays(stop,-1); d>=st.start; d=addDays(d,-1)){
+    const p=plan(st,d); if(p==="rest") continue;
+    if(st.checks[d]){ if(!broken) streak++; } else { missed++; broken=true; }
+  }
+  if(st.checks[today]) streak++;
+  return{streak,missed,worn};
+}
+
+/* ---------- storage: this browser only ---------- */
+const LS="kappa-state";
+const defaults=()=>({start:null,weekUpper:1,weekLower:2,monthUpper:1,monthLower:2,checks:{}});
+let state, viewMonth=null, confirmReset=false, errMsg="";
+try{state=Object.assign(defaults(),JSON.parse(localStorage.getItem(LS)||"{}"));state.checks=Object.assign({},state.checks)}catch(e){state=defaults()}
+function save(){
+  try{localStorage.setItem(LS,JSON.stringify(state));errMsg=""}
+  catch(e){errMsg="Не вдалося зберегти: браузер не дає доступу до сховища (можливо, приватний режим)."}
+}
+
+/* ---------- view ---------- */
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function archSvg(kind){
+  if(kind==="rest") return `<svg viewBox="0 0 120 72" aria-hidden="true"><path d="M78 14a26 26 0 1 0 22 40 22 22 0 0 1-22-40z" fill="none" stroke="var(--muted)" stroke-width="4" stroke-linecap="round"/></svg>`;
+  const c=kind==="upper"?"var(--upper)":"var(--lower)";
+  const p=kind==="upper"?"M14 64 C14 18 34 8 60 8 C86 8 106 18 106 64":"M14 8 C14 54 34 64 60 64 C86 64 106 54 106 8";
+  const teeth=[];for(let i=0;i<9;i++){const t=0.1+i*0.1;const x=14+92*t;const y=kind==="upper"?64-56*Math.sin(Math.PI*t)*0.98:8+56*Math.sin(Math.PI*t)*0.98;teeth.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="${c}" opacity=".35"/>`)}
+  return `<svg viewBox="0 0 120 72" aria-hidden="true"><path d="${p}" fill="none" stroke="${c}" stroke-width="10" stroke-linecap="round" opacity=".9"/>${teeth.join("")}</svg>`;
+}
+function weekdayOptions(sel){return [1,2,3,4,5,6,0].map(w=>`<option value="${w}"${w===sel?" selected":""}>${DOW_FULL[w]}</option>`).join("")}
+function monthDayOptions(sel){let o="";for(let i=1;i<=28;i++)o+=`<option value="${i}"${i===sel?" selected":""}>${i}-го</option>`;return o}
+
+function render(){
+  const app=$("#app");
+  if(!state.start){
+    app.innerHTML=`${BACK}<div class="top"><h1>Капа щоночі</h1><span class="chip">Початок</span></div>
+    <div class="setup">
+      <h2>Коли ти почав носити ретенційні капи?</h2>
+      <p class="note">Від цієї дати застосунок рахує 1,5 року: пів року через ніч, пів року два дні на тиждень, пів року раз на місяць.</p>
+      <div class="field"><label for="startIn">Дата початку</label><input type="date" id="startIn" value="${todayStr()}" max="${todayStr()}"></div>
+      <button class="btn" id="startBtn">Почати</button>
+      <p class="note">Відмітки зберігаються тільки в цьому браузері.</p>
+    </div>`;
+    $("#startBtn").onclick=()=>{const v=$("#startIn").value; if(!v) return; state.start=v; save(); render();};
+    return;
+  }
+  const today=todayStr(), ph=phaseOf(state,today), b=bounds(state), kind=plan(state,today), done=!!state.checks[today];
+  const total=diffDays(state.start,b.end), passed=Math.min(Math.max(diffDays(state.start,today)+1,0),total);
+  const s=stats(state);
+  const phaseName=["Ще не почалось","Етап 1 · через ніч","Етап 2 · двічі на тиждень","Етап 3 · раз на місяць","Курс завершено"][ph];
+  const nextReq=(()=>{for(let d=addDays(today,1),i=0;i<62;i++,d=addDays(d,1)){const p=plan(state,d);if(p!=="rest"&&phaseOf(state,d)<4)return{d,p}}return null})();
+  const nextTxt=nextReq?`Наступного разу: ${KIND[nextReq.p].toLowerCase()}, ${parse(nextReq.d).getDate()} ${MONTHS_GEN[parse(nextReq.d).getMonth()]}`:"";
+  let btn;
+  if(ph===4) btn=`<p class="note">1,5 року позаду. Вітаю! 🎉</p>`;
+  else if(ph===0) btn=`<p class="note">Курс почнеться ${esc(state.start)}.</p>`;
+  else if(kind==="rest") btn=`<p class="note">Сьогодні капа не потрібна.</p>`;
+  else btn=done?`<button class="btn done" id="checkBtn">✓ Відмічено. Скасувати?</button>`:`<button class="btn" id="checkBtn">Я одягнув капу</button>`;
+
+  if(!viewMonth) viewMonth=today.slice(0,7);
+  app.innerHTML=`
+  ${BACK}
+  <div class="top"><h1>Капа щоночі</h1><span class="chip">${phaseName}</span></div>
+  <div class="prog">
+    <div class="row"><span>День ${passed} з ${total}</span><span class="muted">кінець ${parse(b.end).getDate()}.${pad(parse(b.end).getMonth()+1)}.${parse(b.end).getFullYear()}</span></div>
+    <div class="bar"><i style="width:${(passed/total*100).toFixed(1)}%"></i></div>
+  </div>
+  <section class="tonight" aria-live="polite">
+    <span class="label">Сьогодні вночі</span>
+    ${archSvg(ph>=1&&ph<=3?kind:"rest")}
+    <div class="what ${kind}">${ph>=1&&ph<=3?KIND[kind]:"—"}</div>
+    ${ph>=1&&ph<=3&&kind!=="rest"?`<p class="note">Тільки на почищені зуби. Одягай з кутніх зубів, потім передні.</p>`:""}
+    ${btn}
+    ${kind==="rest"&&nextTxt?`<p class="note">${nextTxt}</p>`:""}
+    ${errMsg?`<p class="msg">${esc(errMsg)}</p>`:""}
+    <div class="stats">
+      <div class="stat"><b>${s.streak}</b><span>серія без пропусків</span></div>
+      <div class="stat"><b>${s.worn}</b><span>разів одягнув</span></div>
+      <div class="stat"><b style="color:${s.missed?"var(--miss)":"inherit"}">${s.missed}</b><span>пропущено</span></div>
+    </div>
+  </section>
+  <section class="cal" id="cal"></section>
+  <details>
+    <summary>Правила від лікаря</summary>
+    <ul class="rules">
+      <li>Носити ретенційні капи 1,5 року.</li>
+      <li><strong>Дві капи одночасно одягати не можна.</strong></li>
+      <li>Обовʼязково на почищені зуби.</li>
+      <li>Одягати, починаючи з кутніх зубів, потім передні. Знімати теж з кутніх і рухатись допереду.</li>
+      <li>Чистити під проточною холодною водою зубною щіткою та пастою.</li>
+      <li>Зберігати в коробочці.</li>
+      <li><strong>НЕ кипʼятити!</strong></li>
+      <li>Якщо капа загубилась чи зламалась, обовʼязково виготовити нову і носити до кінця терміну.</li>
+    </ul>
+  </details>
+  <details id="settings">
+    <summary>Налаштування</summary>
+    <div class="form">
+      <div class="field"><label for="sStart">Дата початку</label><input type="date" id="sStart" value="${esc(state.start)}"></div>
+      <div class="field"><span class="lbl">Етап 2: дні тижня</span>
+        <div class="pair"><select id="sWU" aria-label="Верхня капа">${weekdayOptions(state.weekUpper)}</select><select id="sWL" aria-label="Нижня капа">${weekdayOptions(state.weekLower)}</select></div>
+        <span class="note">Ліворуч верхня, праворуч нижня.</span></div>
+      <div class="field"><span class="lbl">Етап 3: числа місяця</span>
+        <div class="pair"><select id="sMU" aria-label="Верхня капа">${monthDayOptions(state.monthUpper)}</select><select id="sML" aria-label="Нижня капа">${monthDayOptions(state.monthLower)}</select></div>
+        <span class="note">Ліворуч верхня, праворуч нижня.</span></div>
+      <button class="btn" id="saveSet">Зберегти</button>
+      <p class="msg" id="setMsg" hidden></p>
+      ${confirmReset?`<p class="note">Видалити всі відмітки і почати заново?</p><div class="confirm"><button class="btn" id="resetYes" style="background:var(--miss)">Так, видалити</button><button class="btn ghost" id="resetNo">Ні</button></div>`:`<button class="btn ghost" id="resetBtn">Почати заново</button>`}
+      <p class="note">Відмітки зберігаються тільки в цьому браузері.</p>
+    </div>
+  </details>`;
+  if(confirmReset) $("#settings").open=true;
+  renderCal();
+  const cb=$("#checkBtn");
+  if(cb) cb.onclick=()=>toggle(today,kind);
+  $("#saveSet").onclick=()=>{
+    const wu=+$("#sWU").value, wl=+$("#sWL").value, mu=+$("#sMU").value, ml=+$("#sML").value, st=$("#sStart").value;
+    const m=$("#setMsg");
+    if(wu===wl||mu===ml){m.textContent="Для верхньої і нижньої капи вибери різні дні: дві капи разом носити не можна.";m.hidden=false;return}
+    if(!st){m.textContent="Вкажи дату початку.";m.hidden=false;return}
+    Object.assign(state,{weekUpper:wu,weekLower:wl,monthUpper:mu,monthLower:ml,start:st}); save(); render();
+  };
+  const rb=$("#resetBtn"); if(rb) rb.onclick=()=>{confirmReset=true;render()};
+  const ry=$("#resetYes"); if(ry) ry.onclick=()=>{confirmReset=false;state=defaults();viewMonth=null;save();render()};
+  const rn=$("#resetNo"); if(rn) rn.onclick=()=>{confirmReset=false;render()};
+}
+function toggle(day,kind){
+  if(state.checks[day]) delete state.checks[day]; else state.checks[day]=kind;
+  save(); render();
+}
+function renderCal(){
+  const today=todayStr();
+  const [y,m]=viewMonth.split("-").map(Number);
+  const first=new Date(y,m-1,1), offset=(first.getDay()+6)%7, dim=daysIn(y,m-1);
+  let cells="";
+  for(let i=0;i<offset;i++) cells+=`<span></span>`;
+  for(let d=1;d<=dim;d++){
+    const ds=y+"-"+pad(m)+"-"+pad(d), ph=phaseOf(state,ds);
+    const checked=state.checks[ds];
+    const p=checked||((ph>=1&&ph<=3)?plan(state,ds):"rest");
+    const cls=["day"];
+    if(ph===0||ph===4) cls.push("out");
+    if(p!=="rest"&&ph>=1&&ph<=3){cls.push("req",p); if(checked) cls.push("ok"); else if(ds<today) cls.push("miss");}
+    if(ds===today) cls.push("today");
+    const clickable=p!=="rest"&&ph>=1&&ph<=3&&ds<=today;
+    cells+=`<button class="${cls.join(" ")}" ${clickable?`data-d="${ds}" data-k="${p}"`:"tabindex=\"-1\""} aria-label="${d} ${MONTHS[m-1]}${p!=="rest"?", "+KIND[p]:""}${checked?", відмічено":""}">${d}${p!=="rest"&&ph>=1&&ph<=3?`<small>${SHORT[p]}</small>`:""}</button>`;
+  }
+  $("#cal").innerHTML=`
+    <div class="calhead"><button id="prevM" aria-label="Попередній місяць">‹</button><h2>${MONTHS[m-1]} ${y}</h2><button id="nextM" aria-label="Наступний місяць">›</button></div>
+    <div class="grid">${[1,2,3,4,5,6,0].map(w=>`<span class="dow">${DOW[w]}</span>`).join("")}${cells}</div>
+    <div class="legend"><span><i style="background:var(--ok)"></i>одягнув</span><span><i style="border:1.5px solid var(--miss)"></i>пропустив</span><span>В = верхня, Н = нижня</span></div>
+    <p class="note">Забув відмітитись? Натисни на минулий день у календарі.</p>`;
+  $("#prevM").onclick=()=>{viewMonth=fmt(new Date(y,m-2,1)).slice(0,7);renderCal()};
+  $("#nextM").onclick=()=>{viewMonth=fmt(new Date(y,m,1)).slice(0,7);renderCal()};
+  document.querySelectorAll(".day[data-d]").forEach(el=>el.onclick=()=>toggle(el.dataset.d,el.dataset.k));
+}
+render();
+})();
+</script>
+</body>
+</html>
