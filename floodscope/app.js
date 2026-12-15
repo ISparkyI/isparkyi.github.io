@@ -1,20 +1,25 @@
 /* FloodScope — прототип моделювання затоплення територій.
    Рельєф: тайли висот Terrarium (AWS Open Data). Модель: статичний рівень води
-   з урахуванням зв'язності від точки джерела (flood fill) або «ванна» (усе нижче рівня). */
+   з урахуванням зв'язності від точки джерела (flood fill) або «ванна» (усе нижче рівня).
+
+   Зона розрахунку: одна фіксована область ~5×5 тайлів навколо річки. Вона вантажиться один раз
+   (спершу швидкий грубий перегляд, потім повна якість), тож рух карти нічого не перезавантажує. */
 (() => {
 'use strict';
 
 const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
-const MAX_TILES = 42;     // скільки тайлів висот брати на один розрахунок
 const MAX_DEM_Z = 14;
+const REGION_R = 2.2;      // півширина зони розрахунку, у тайлах
 
+/* demZ — масштаб тайлів висот: 13 ≈ 12 м на клітинку (зона ~15 км), 12 ≈ 25 м (зона ~30 км) */
 const PRESETS = [
-  { name: 'Рівне — р. Устя',             center: [26.229, 50.6145], zoom: 13.5, seed: [26.2227, 50.6187] },
-  { name: 'Дубно — р. Іква',             center: [25.745, 50.415], zoom: 13.4, seed: [25.7425, 50.4185] },
-  { name: 'Острог — р. Вілія',           center: [26.515, 50.335], zoom: 13.2, seed: [26.515, 50.343] },
-  { name: 'Київ — Дніпро, Оболонь',      center: [30.515, 50.505], zoom: 12.4, seed: [30.535, 50.505] },
-  { name: 'Херсон — Дніпро',             center: [32.615, 46.645], zoom: 12.2, seed: [32.62, 46.625] },
+  { name: 'Рівне — р. Устя',        center: [26.229, 50.6145], zoom: 13.5, demZ: 13, seed: [26.2227, 50.6187] },
+  { name: 'Дубно — р. Іква',        center: [25.745, 50.415],  zoom: 13.4, demZ: 13, seed: [25.7425, 50.4185] },
+  { name: 'Острог — р. Вілія',      center: [26.515, 50.335],  zoom: 13.2, demZ: 13, seed: [26.515, 50.343] },
+  { name: 'Київ — Дніпро, Оболонь', center: [30.515, 50.505],  zoom: 12.4, demZ: 12, seed: [30.535, 50.505] },
+  { name: 'Херсон — Дніпро',        center: [32.615, 46.645],  zoom: 12.2, demZ: 12, seed: [32.62, 46.625] },
 ];
+const DEFAULT_RISE = 3;
 
 /* ---------- web mercator helpers (tile units) ---------- */
 const n2 = z => 2 ** z;
@@ -28,14 +33,14 @@ const EARTH = 40075016.686;
 const $ = id => document.getElementById(id);
 const ui = {
   preset: $('preset'), level: $('level'), levelOut: $('levelOut'), absLevel: $('absLevel'),
-  area: $('sArea'), depth: $('sDepth'), vol: $('sVol'), share: $('sShare'),
+  area: $('sArea'), avg: $('sDepth'), vol: $('sVol'), max: $('sMax'),
   mConnected: $('mConnected'), mBathtub: $('mBathtub'), modelHint: $('modelHint'),
-  pickSeed: $('pickSeed'), t3d: $('t3d'), status: $('status'),
+  pickSeed: $('pickSeed'), t3d: $('t3d'), reset: $('reset'), status: $('status'),
 };
 PRESETS.forEach((p, i) => ui.preset.add(new Option(p.name, i)));
 
 /* ---------- state ---------- */
-const state = { grid: null, seed: null, baseElev: null, rise: 3, mode: 'connected', picking: false, needSnap: true, buildSeq: 0 };
+const state = { grid: null, seed: null, baseElev: null, seedCell: null, rise: DEFAULT_RISE, mode: 'connected', picking: false, buildSeq: 0, demZ: 13 };
 
 /* ---------- map ---------- */
 const p0 = PRESETS[0];
@@ -95,29 +100,28 @@ function loadTile(z, x, y) {
   return p;
 }
 
-function tileRange(b, z) {
-  const max = n2(z) - 1, cl = v => Math.min(max, Math.max(0, v));
-  const x0 = cl(Math.floor(lng2x(b.getWest(), z))), x1 = cl(Math.floor(lng2x(b.getEast(), z)));
-  const y0 = cl(Math.floor(lat2y(Math.min(85, b.getNorth()), z))), y1 = cl(Math.floor(lat2y(Math.max(-85, b.getSouth()), z)));
-  return { x0, y0, nx: x1 - x0 + 1, ny: y1 - y0 + 1 };
+/* Зона розрахунку навколо точки: тайли масштабу z. */
+function regionAround([lng, lat], z) {
+  const sx = lng2x(lng, z), sy = lat2y(lat, z);
+  const x0 = Math.floor(sx - REGION_R), y0 = Math.floor(sy - REGION_R);
+  return { z, x0, y0, nx: Math.floor(sx + REGION_R) - x0 + 1, ny: Math.floor(sy + REGION_R) - y0 + 1 };
 }
-function wantedZ() { return Math.min(MAX_DEM_Z, Math.max(6, Math.floor(map.getZoom()) + 1)); }
+/* Та сама область, але на масштаб грубіше: у 4 рази менше тайлів, для швидкого перегляду. */
+function coarser(r) {
+  const x0 = r.x0 >> 1, y0 = r.y0 >> 1;
+  return { z: r.z - 1, x0, y0, nx: ((r.x0 + r.nx - 1) >> 1) - x0 + 1, ny: ((r.y0 + r.ny - 1) >> 1) - y0 + 1 };
+}
 
-async function buildGrid() {
-  const my = ++state.buildSeq;
-  const b = map.getBounds();
-  let z = wantedZ(), r = tileRange(b, z);
-  while (r.nx * r.ny > MAX_TILES && z > 6) { z--; r = tileRange(b, z); }
+async function makeGrid(r, my, label) {
   const list = [];
   for (let ty = 0; ty < r.ny; ty++) for (let tx = 0; tx < r.nx; tx++) list.push([tx, ty]);
   let done = 0;
-  setStatus(`Завантаження рельєфу… 0/${list.length}`);
-  const tiles = await Promise.all(list.map(([tx, ty]) => loadTile(z, r.x0 + tx, r.y0 + ty).then(t => {
-    done++; if (my === state.buildSeq) setStatus(`Завантаження рельєфу… ${done}/${list.length}`); return t;
+  const tiles = await Promise.all(list.map(([tx, ty]) => loadTile(r.z, r.x0 + tx, r.y0 + ty).then(t => {
+    done++; if (my === state.buildSeq) setStatus(`${label}: рельєф ${done}/${list.length}`); return t;
   })));
-  if (my !== state.buildSeq) return;
+  if (my !== state.buildSeq) return null;
 
-  const W = r.nx * 256, H = r.ny * 256, elev = new Float32Array(W * H).fill(NaN);
+  const { z } = r, W = r.nx * 256, H = r.ny * 256, elev = new Float32Array(W * H).fill(NaN);
   list.forEach(([tx, ty], k) => {
     const t = tiles[k]; if (!t) return;
     for (let row = 0; row < 256; row++) elev.set(t.subarray(row * 256, row * 256 + 256), (ty * 256 + row) * W + tx * 256);
@@ -129,34 +133,49 @@ async function buildGrid() {
     rowArea[y] = s * s;
   }
   const cell = Math.sqrt(rowArea[H >> 1]);
-  state.grid = { z, ...r, W, H, elev, rowArea, cell,
+  const km = (r.nx * 256 * cell / 1000).toFixed(0);
+  return { ...r, W, H, elev, rowArea, cell,
+    info: `зона ≈ ${km}×${km} км · клітинка ≈ ${cell.toFixed(0)} м`,
     coords: [[x2lng(r.x0, z), y2lat(r.y0, z)], [x2lng(r.x0 + r.nx, z), y2lat(r.y0, z)],
              [x2lng(r.x0 + r.nx, z), y2lat(r.y0 + r.ny, z)], [x2lng(r.x0, z), y2lat(r.y0 + r.ny, z)]],
-    depth: new Float32Array(W * H), stack: new Int32Array(W * H), seen: new Uint8Array(W * H) };
-  state.gridInfo = `рельєф z${z} · ${list.length} тайлів · клітинка ≈ ${cell.toFixed(0)} м`;
-  state.grid.water = await buildWaterMask(state.grid);
-  if (my !== state.buildSeq) return;
-
-  if (state.seed) {
-    if (state.needSnap) { snapSeed(150); state.needSnap = false; }
-    else snapSeed(2 * cell, true);
-  }
-  compute();
+    depth: new Float32Array(W * H), stack: new Int32Array(W * H), seen: new Uint8Array(W * H),
+    water: new Uint8Array(W * H), waterCount: -1 };
 }
 
-/* Маска наявних річок і водойм з OpenStreetMap на сітці рельєфу.
-   Ці клітинки вже під водою: їх не малюємо і не рахуємо як затоплену сушу. */
+/* Завантажити зону навколо джерела: швидкий перегляд, потім повна якість. */
+async function loadRegion(snapM) {
+  const my = ++state.buildSeq;
+  const full = regionAround(state.seed, state.demZ);
+  const stages = [[coarser(full), 'Швидкий перегляд'], [full, 'Уточнення']];
+  for (const [r, label] of stages) {
+    const g = await makeGrid(r, my, label);
+    if (!g || my !== state.buildSeq) return;
+    state.grid = g;
+    refreshWaterMask();
+    snapSeed(snapM, false);
+    snapM = 2 * g.cell;           // на наступному етапі лише уточнюємо висоту русла
+    compute();
+  }
+}
+
+/* ---------- water mask ----------
+   Наявні річки й водойми з OpenStreetMap переносимо на сітку рельєфу.
+   Ці клітинки вже під водою: їх не рахуємо як затоплену сушу. Маска накопичується:
+   коли карта довантажує нові векторні тайли, вона доповнюється без перерахунку рельєфу. */
 const maskCanvas = document.createElement('canvas');
 const mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
-async function buildWaterMask(g) {
-  if (!map.areTilesLoaded()) await new Promise(r => { map.once('idle', r); setTimeout(r, 4000); });
-  maskCanvas.width = g.W; maskCanvas.height = g.H;
-  mctx.clearRect(0, 0, g.W, g.H);
+let maskFor = null;
+function refreshWaterMask() {
+  const g = state.grid; if (!g) return false;
+  if (maskFor !== g) { maskCanvas.width = g.W; maskCanvas.height = g.H; maskFor = g; }
   mctx.fillStyle = mctx.strokeStyle = '#000';
   mctx.lineCap = mctx.lineJoin = 'round';
   const P = c => [(lng2x(c[0], g.z) - g.x0) * 256, (lat2y(c[1], g.z) - g.y0) * 256];
   const ring = r => r.forEach((c, k) => { const [x, y] = P(c); k ? mctx.lineTo(x, y) : mctx.moveTo(x, y); });
-  const feats = map.queryRenderedFeatures().filter(f => f.sourceLayer === 'water' || f.sourceLayer === 'waterway');
+  const feats = [
+    ...map.querySourceFeatures('openmaptiles', { sourceLayer: 'water' }),
+    ...map.querySourceFeatures('openmaptiles', { sourceLayer: 'waterway' }),
+  ];
   for (const f of feats) {
     const { type, coordinates: c } = f.geometry;
     mctx.beginPath();
@@ -169,10 +188,18 @@ async function buildWaterMask(g) {
       mctx.stroke();
     }
   }
-  const a = mctx.getImageData(0, 0, g.W, g.H).data, m = new Uint8Array(g.W * g.H);
-  for (let i = 0; i < m.length; i++) m[i] = a[i * 4 + 3] > 0 ? 1 : 0;
-  return m;
+  const a = mctx.getImageData(0, 0, g.W, g.H).data, m = g.water;
+  let count = 0;
+  for (let i = 0; i < m.length; i++) { m[i] = a[i * 4 + 3] > 0 ? 1 : 0; count += m[i]; }
+  const changed = count !== g.waterCount;
+  g.waterCount = count;
+  return changed;
 }
+let idleTimer = 0;
+map.on('idle', () => {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (state.grid && refreshWaterMask()) compute(); }, 150);
+});
 
 /* ---------- grid lookups ---------- */
 function toCell(lng, lat) {
@@ -185,7 +212,7 @@ function cellCenter(gx, gy) {
   const g = state.grid;
   return [x2lng(g.x0 + (gx + 0.5) / 256, g.z), y2lat(g.y0 + (gy + 0.5) / 256, g.z)];
 }
-/* Знайти найнижчу точку поруч (русло) і поставити туди джерело. */
+/* Знайти найнижчу точку поруч (русло): її висота — рівень води в річці. */
 function snapSeed(radiusM, keepPosition) {
   const g = state.grid, c = toCell(state.seed[0], state.seed[1]);
   if (!c) return;
@@ -199,8 +226,8 @@ function snapSeed(radiusM, keepPosition) {
     if (e < bestE || Number.isNaN(bestE)) { bestE = e; best = y * g.W + x; bx = x; by = y; }
   }
   state.baseElev = bestE;
-  if (!keepPosition) { state.seed = cellCenter(bx, by); marker.setLngLat(state.seed); }
   state.seedCell = best;
+  if (!keepPosition) { state.seed = cellCenter(bx, by); marker.setLngLat(state.seed); }
 }
 
 /* ---------- flood model ---------- */
@@ -225,60 +252,69 @@ function compute() {
   if (busy) { pending = true; return; }
   busy = true;
   const t0 = performance.now();
-  const { W, H, elev, depth, stack, seen, rowArea } = g;
+  const { W, H, elev, depth, stack, seen, rowArea, water } = g;
   const level = state.baseElev + state.rise;
   depth.fill(0);
 
   if (state.mode === 'connected') {
-    const seed = toCell(state.seed[0], state.seed[1]);
-    if (!seed) { busy = false; clearOverlay(); showStats(null); setStatus('Точка джерела поза видимою областю: поверніться до неї або вкажіть нову.'); return; }
-    seen.fill(0);
-    let sp = 0;
-    const s0 = state.seedCell ?? seed.i;
-    if (elev[s0] < level) { stack[sp++] = s0; seen[s0] = 1; }
-    while (sp) {
-      const i = stack[--sp];
-      depth[i] = level - elev[i];
-      const x = i % W;
-      if (x > 0)     { const n = i - 1; if (!seen[n] && elev[n] < level) { seen[n] = 1; stack[sp++] = n; } }
-      if (x < W - 1) { const n = i + 1; if (!seen[n] && elev[n] < level) { seen[n] = 1; stack[sp++] = n; } }
-      if (i >= W)    { const n = i - W; if (!seen[n] && elev[n] < level) { seen[n] = 1; stack[sp++] = n; } }
-      if (i < W * (H - 1)) { const n = i + W; if (!seen[n] && elev[n] < level) { seen[n] = 1; stack[sp++] = n; } }
+    /* Рівень води йде за руслом униз за течією: для кожної клітинки ref = найнижча висота,
+       через яку до неї дійшла вода від джерела; клітинка затоплена, якщо вона нижча за ref + підйом.
+       Так долина нижче за течією не «тоне» на десятки метрів від одного рівня. Черга з уточненням
+       (SPFA): ref клітинки лише зменшується, тож кожна клітинка в черзі не більше одного разу одночасно. */
+    const N = W * H, ref = g.ref || (g.ref = new Float32Array(N)), rise = state.rise;
+    ref.fill(Infinity); seen.fill(0);
+    let head = 0, tail = 0;
+    const s0 = state.seedCell;
+    if (s0 != null && rise > 0) { ref[s0] = elev[s0]; stack[tail++] = s0; seen[s0] = 1; }
+    const relax = (n, r, lim) => {
+      const e = elev[n];
+      if (!(e < lim)) return;                 // також відкидає NaN
+      const nr = e < r ? e : r;
+      if (nr < ref[n]) {
+        ref[n] = nr;
+        if (!seen[n]) { seen[n] = 1; stack[tail] = n; tail = tail + 1 === N ? 0 : tail + 1; }
+      }
+    };
+    while (head !== tail) {
+      const i = stack[head]; head = head + 1 === N ? 0 : head + 1; seen[i] = 0;
+      const r = ref[i], lim = r + rise, x = i % W;
+      if (x > 0) relax(i - 1, r, lim);
+      if (x < W - 1) relax(i + 1, r, lim);
+      if (i >= W) relax(i - W, r, lim);
+      if (i < N - W) relax(i + W, r, lim);
     }
+    for (let i = 0; i < N; i++) { if (ref[i] !== Infinity) { const d = ref[i] + rise - elev[i]; if (d > 0) depth[i] = d; } }
   } else {
     for (let i = 0; i < W * H; i++) { const e = elev[i]; if (e < level) depth[i] = level - e; }
   }
 
-  /* статистика + видима частина */
-  const b = map.getBounds();
-  const vx0 = Math.max(0, Math.floor((lng2x(b.getWest(), g.z) - g.x0) * 256)), vx1 = Math.min(W, Math.ceil((lng2x(b.getEast(), g.z) - g.x0) * 256));
-  const vy0 = Math.max(0, Math.floor((lat2y(b.getNorth(), g.z) - g.y0) * 256)), vy1 = Math.min(H, Math.ceil((lat2y(b.getSouth(), g.z) - g.y0) * 256));
-  /* Наявні річки й водойми (маска OSM) не малюємо й не рахуємо: статистика лише по затопленій суші. */
-  const water = g.water, riverColor = LUT[Math.min(240, Math.round(state.rise * 20))];
-  let area = 0, vol = 0, visA = 0, visF = 0;
+  /* Статистика лише по затопленій суші: наявні річки й водойми (маска OSM) не рахуємо. */
+  const riverColor = LUT[Math.min(240, Math.round(state.rise * 20))];
+  let area = 0, vol = 0, maxD = 0;
   const img = octx.createImageData(W, H), px = img.data;
   for (let y = 0; y < H; y++) {
-    const a = rowArea[y], inRow = y >= vy0 && y < vy1, row = y * W;
+    const a = rowArea[y], row = y * W;
     for (let x = 0; x < W; x++) {
       const i = row + x;
-      let d = depth[i];
-      if (water && water[i]) {                          // наявна річка чи водойма
-        if (d > 0) { const c = riverColor, o = i * 4; px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = c[3]; }
-        depth[i] = d = -1;
-      }
-      if (inRow && x >= vx0 && x < vx1) { visA += a; if (d > 0) visF += a; }
+      const d = depth[i];
       if (d <= 0) continue;
-      area += a; vol += a * d;
-      const c = LUT[Math.min(240, Math.round(d * 20))], o = i * 4;
+      const o = i * 4;
+      if (water[i]) {                                    // наявна річка чи водойма під паводком
+        px[o] = riverColor[0]; px[o + 1] = riverColor[1]; px[o + 2] = riverColor[2]; px[o + 3] = riverColor[3];
+        depth[i] = -1;
+        continue;
+      }
+      area += a; vol += a * d; if (d > maxD) maxD = d;
+      const c = LUT[Math.min(240, Math.round(d * 20))];
       px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = c[3];
     }
   }
   outCanvas.width = W; outCanvas.height = H;
   octx.putImageData(img, 0, 0);
   const ms = performance.now() - t0;
-  showStats({ area, vol, avgD: area ? vol / area : 0, share: visA ? visF / visA : 0 });
+  showStats({ area, vol, maxD, avgD: area ? vol / area : 0 });
   updateLevelText();
-  setStatus(`${state.gridInfo} · розрахунок ${ms.toFixed(0)} мс`);
+  setStatus(`${g.info} · розрахунок ${ms.toFixed(0)} мс`);
 
   outCanvas.toBlob(blob => {
     const url = URL.createObjectURL(blob);
@@ -294,42 +330,39 @@ function compute() {
     if (pending) { pending = false; compute(); }
   });
 }
-function clearOverlay() { if (map.getLayer('flood')) map.setLayoutProperty('flood', 'visibility', 'none'); }
-function showOverlay() { if (map.getLayer('flood')) map.setLayoutProperty('flood', 'visibility', 'visible'); }
 
 /* ---------- UI ---------- */
 const nf = (v, d) => v.toLocaleString('uk-UA', { minimumFractionDigits: d, maximumFractionDigits: d });
 function showStats(s) {
-  if (!s) { ui.area.textContent = ui.depth.textContent = ui.vol.textContent = ui.share.textContent = '—'; return; }
-  showOverlay();
+  if (!s) { ui.area.textContent = ui.avg.textContent = ui.vol.textContent = ui.max.textContent = '—'; return; }
   ui.area.textContent = nf(s.area / 1e6, 2);
-  ui.depth.textContent = nf(s.avgD, 1);
+  ui.avg.textContent = nf(s.avgD, 1);
   ui.vol.textContent = nf(s.vol / 1e6, 2);
-  ui.share.textContent = nf(s.share * 100, 1);
+  ui.max.textContent = nf(s.maxD, 1);
 }
 function setStatus(t) { ui.status.textContent = t; }
 function updateLevelText() {
   ui.levelOut.textContent = `+${nf(state.rise, 1)} м`;
   ui.absLevel.textContent = state.baseElev != null && !Number.isNaN(state.baseElev)
-    ? `Рівень: ${nf(state.baseElev + state.rise, 1)} м над морем` : 'Рівень: — м над морем';
+    ? `Біля джерела: ${nf(state.baseElev + state.rise, 1)} м над морем` : 'Біля джерела: — м над морем';
 }
+function setRise(v) { state.rise = v; ui.level.value = v; updateLevelText(); }
 
 let raf = 0;
 ui.level.addEventListener('input', () => {
-  state.rise = +ui.level.value; updateLevelText();
+  setRise(+ui.level.value);
   cancelAnimationFrame(raf); raf = requestAnimationFrame(compute);
 });
-document.querySelectorAll('[data-rise]').forEach(btn => btn.addEventListener('click', () => {
-  state.rise = +btn.dataset.rise; ui.level.value = state.rise; updateLevelText(); compute();
-}));
-function setMode(m) {
+document.querySelectorAll('[data-rise]').forEach(btn => btn.addEventListener('click', () => { setRise(+btn.dataset.rise); compute(); }));
+
+function setMode(m, silent) {
   state.mode = m;
   ui.mConnected.classList.toggle('on', m === 'connected');
   ui.mBathtub.classList.toggle('on', m === 'bathtub');
   ui.modelHint.textContent = m === 'connected'
-    ? 'Вода розтікається від точки джерела тільки туди, куди може дійти по рельєфу.'
+    ? 'Вода піднімається вздовж долини річки від точки джерела й заходить лише туди, куди може дійти по рельєфу.'
     : 'Затоплюється все нижче рівня, навіть ізольовані низини (песимістичний сценарій).';
-  compute();
+  if (!silent) compute();
 }
 ui.mConnected.onclick = () => setMode('connected');
 ui.mBathtub.onclick = () => setMode('bathtub');
@@ -342,11 +375,15 @@ function setPicking(on) {
 }
 ui.pickSeed.onclick = () => setPicking(!state.picking);
 
+/* Нова точка джерела: усередині зони — миттєвий перерахунок, поза нею — нова зона навколо точки. */
 function placeSeed(lngLat, snapM) {
   state.seed = [lngLat[0], lngLat[1]];
   marker.setLngLat(state.seed).addTo(map);
-  if (state.grid && toCell(...state.seed)) { snapSeed(snapM); updateLevelText(); compute(); }
-  else state.needSnap = true;
+  const c = toCell(...state.seed), g = state.grid;
+  const margin = g ? 0.15 * Math.min(g.W, g.H) : 0;
+  const deepInside = c && c.gx > margin && c.gy > margin && c.gx < g.W - margin && c.gy < g.H - margin;
+  if (deepInside) { snapSeed(snapM, false); compute(); }
+  else loadRegion(snapM);
 }
 marker.on('dragend', () => { const p = marker.getLngLat(); placeSeed([p.lng, p.lat], 60); });
 
@@ -385,40 +422,46 @@ function nearestWater(lngLat, radiusPx) {
 
 function applyPreset(i) {
   const p = PRESETS[i];
-  state.needSnap = true;
-  state.awaitWater = true;
+  const my = ++state.buildSeq;
+  state.demZ = p.demZ;
   state.seed = p.seed.slice();
   marker.setLngLat(state.seed).addTo(map);
-  map.jumpTo({ center: p.center, zoom: p.zoom, pitch: ui.t3d.checked ? 55 : 0 });
+  map.jumpTo({ center: p.center, zoom: p.zoom, pitch: ui.t3d.checked ? 55 : 0, bearing: 0 });
   setStatus('Пошук річки на карті…');
+  /* Рельєф починаємо вантажити одразу, не чекаючи векторної карти. */
+  regionTiles(regionAround(state.seed, p.demZ));
   map.once('idle', () => {
+    if (my !== state.buildSeq) return;
     const w = nearestWater(p.seed, 300);
     if (w) { state.seed = [w[0], w[1]]; marker.setLngLat(state.seed); map.jumpTo({ center: state.seed }); }
-    state.awaitWater = false;
-    scheduleBuild(0);
+    loadRegion(150);
   });
+}
+/* Попереднє завантаження тайлів висот зони (грубих і повних) у кеш. */
+function regionTiles(r) {
+  for (const q of [coarser(r), r])
+    for (let ty = 0; ty < q.ny; ty++) for (let tx = 0; tx < q.nx; tx++) loadTile(q.z, q.x0 + tx, q.y0 + ty);
 }
 ui.preset.onchange = () => applyPreset(+ui.preset.value);
 
-ui.t3d.onchange = () => {
-  if (ui.t3d.checked) { map.setTerrain({ source: 'demT', exaggeration: 1.6 }); map.easeTo({ pitch: 58, duration: 800 }); }
+function set3d(on) {
+  ui.t3d.checked = on;
+  if (on) { map.setTerrain({ source: 'demT', exaggeration: 1.6 }); map.easeTo({ pitch: 58, duration: 800 }); }
   else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0, duration: 800 }); }
+}
+ui.t3d.onchange = () => set3d(ui.t3d.checked);
+
+/* Скинути: початковий рівень, модель, вигляд і точку джерела для поточної території. */
+ui.reset.onclick = () => {
+  setPicking(false);
+  document.querySelectorAll('.maplibregl-popup').forEach(p => p.remove());
+  setRise(DEFAULT_RISE);
+  setMode('connected', true);
+  if (ui.t3d.checked) { ui.t3d.checked = false; map.setTerrain(null); }
+  applyPreset(+ui.preset.value);
 };
 
-/* Перебудовувати сітку рельєфу, лише коли вид вийшов за її межі або змінився масштаб. */
-let buildTimer = 0;
-function scheduleBuild(delay) { clearTimeout(buildTimer); buildTimer = setTimeout(buildGrid, delay); }
-map.on('moveend', () => {
-  if (state.awaitWater) return;
-  const g = state.grid;
-  if (!g) return scheduleBuild(0);
-  const b = map.getBounds(), z = wantedZ();
-  const inside = lng2x(b.getWest(), g.z) >= g.x0 && lng2x(b.getEast(), g.z) <= g.x0 + g.nx &&
-                 lat2y(b.getNorth(), g.z) >= g.y0 && lat2y(b.getSouth(), g.z) <= g.y0 + g.ny;
-  if (!inside || (z !== g.z && g.nx * g.ny < MAX_TILES)) scheduleBuild(350);
-  else compute();
-});
-
+regionTiles(regionAround(p0.seed, p0.demZ));   // рельєф вантажиться ще до готовності карти
 map.on('load', () => { setupLayers(); updateLevelText(); applyPreset(0); });
 window.addEventListener('resize', () => map.setPadding(padFor()));
 window.__floodscope = { state, map };

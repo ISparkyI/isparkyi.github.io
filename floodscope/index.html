@@ -7,6 +7,8 @@
 <meta name="description" content="Вебплатформа для моделювання затоплення територій на інтерактивній карті за реальними даними рельєфу.">
 <meta name="theme-color" content="#0b2540">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3C16 3 6 14 6 20a10 10 0 0 0 20 0C26 14 16 3 16 3z' fill='%232f8fde'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://s3.amazonaws.com" crossorigin>
+<link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
@@ -38,7 +40,7 @@
       <output class="big" id="levelOut">+3.0 м</output>
     </div>
     <input type="range" id="level" min="0" max="20" step="0.1" value="3" aria-label="Підйом води, метрів">
-    <div class="row small muted"><span id="absLevel">Рівень: — м над морем</span><span>0–20 м</span></div>
+    <div class="row small muted"><span id="absLevel">Біля джерела: — м над морем</span><span>0–20 м</span></div>
     <div class="scenarios" role="group" aria-label="Сценарії">
       <button type="button" data-rise="1.5">Весняна повінь<br><b>+1.5 м</b></button>
       <button type="button" data-rise="4">Сильний паводок<br><b>+4 м</b></button>
@@ -51,7 +53,7 @@
       <div class="stat"><b id="sArea">—</b><span>км² суші під водою</span></div>
       <div class="stat"><b id="sDepth">—</b><span>м середня глибина</span></div>
       <div class="stat"><b id="sVol">—</b><span>млн м³ води</span></div>
-      <div class="stat"><b id="sShare">—</b><span>% видимої площі</span></div>
+      <div class="stat"><b id="sMax">—</b><span>м макс. глибина</span></div>
     </div>
     <div class="legend" aria-label="Глибина">
       <div class="legend__bar"></div>
@@ -65,26 +67,15 @@
       <button type="button" id="mConnected" class="on">Від джерела</button>
       <button type="button" id="mBathtub">Усе нижче рівня</button>
     </div>
-    <p class="small muted" id="modelHint">Вода розтікається від точки джерела тільки туди, куди може дійти по рельєфу.</p>
+    <p class="small muted" id="modelHint">Вода піднімається вздовж долини річки від точки джерела й заходить лише туди, куди може дійти по рельєфу.</p>
     <button type="button" class="btn" id="pickSeed">📍 Вказати точку джерела на карті</button>
     <label class="check"><input type="checkbox" id="t3d"> Об'ємний рельєф (3D)</label>
+    <button type="button" class="btn btn--reset" id="reset">↺ Скинути</button>
   </section>
 
   <details class="block">
-    <summary>Що буде в дипломній роботі</summary>
-    <ul class="roadmap">
-      <li class="done">Карта з реальним рельєфом і статична модель затоплення</li>
-      <li class="done">Площа, глибина та об'єм води в реальному часі</li>
-      <li>Розтікання води в часі (модель мілкої води на GPU)</li>
-      <li>Будинки, дороги та населення в зоні ризику (OpenStreetMap)</li>
-      <li>Дані гідропостів і прогноз рівня води</li>
-      <li>Звіт у PDF для служб і громад</li>
-    </ul>
-  </details>
-
-  <details class="block">
     <summary>Як це працює</summary>
-    <p class="small">Рельєф береться з відкритих тайлів висот (SRTM та інші джерела, роздільність до ~30 м). Браузер декодує висоти, задає рівень води від русла річки й заливає всі клітинки, нижчі за цей рівень, до яких вода може дійти від точки джерела. Площа і об'єм рахуються з урахуванням проєкції Меркатора.</p>
+    <p class="small">Для зони навколо річки (~20×20 км у містах, ~40×40 км для Дніпра) один раз завантажуються відкриті тайли висот (SRTM та інші джерела). Браузер декодує висоти, піднімає воду над руслом і веде її від точки джерела по рельєфу. Рівень води йде за руслом униз за течією, тож долина нижче не «тоне» від одного рівня. Наявні річки й водойми з OpenStreetMap не рахуються як затоплена суша. Площа і об'єм рахуються з урахуванням проєкції Меркатора.</p>
     <p class="small muted">Обмеження прототипу: не враховуються будівлі, дамби, дренаж і час розтікання.</p>
   </details>
 
