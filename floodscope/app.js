@@ -34,13 +34,13 @@ const $ = id => document.getElementById(id);
 const ui = {
   preset: $('preset'), level: $('level'), levelOut: $('levelOut'), absLevel: $('absLevel'),
   area: $('sArea'), avg: $('sDepth'), vol: $('sVol'), max: $('sMax'),
-  mConnected: $('mConnected'), mBathtub: $('mBathtub'), modelHint: $('modelHint'),
+  mRiver: $('mRiver'), mPoint: $('mPoint'), modelHint: $('modelHint'),
   pickSeed: $('pickSeed'), t3d: $('t3d'), reset: $('reset'), zone: $('zone'), drawZone: $('drawZone'), status: $('status'),
 };
 PRESETS.forEach((p, i) => ui.preset.add(new Option(p.name, i)));
 
 /* ---------- state ---------- */
-const state = { grid: null, seed: null, baseElev: null, seedCell: null, rise: DEFAULT_RISE, mode: 'connected', picking: false, buildSeq: 0, zoneKm: 20 };
+const state = { grid: null, seed: null, baseElev: null, seedCell: null, rise: DEFAULT_RISE, mode: 'river', picking: false, buildSeq: 0, zoneKm: 20 };
 
 /* ---------- map ---------- */
 const p0 = PRESETS[0];
@@ -182,6 +182,9 @@ async function loadRegion(snapM) {
 }
 function setGrid(g) {
   state.grid = g;
+  const t0 = performance.now();
+  computeHand(g);
+  g.handMs = performance.now() - t0;
   refreshWaterMask();
   const ring = [...g.coords, g.coords[0]];
   const data = { type: 'Feature', geometry: { type: 'LineString', coordinates: ring } };
@@ -263,7 +266,89 @@ function snapSeed(radiusM, keepPosition) {
   }
   state.baseElev = bestE;
   state.seedCell = best;
+  computeRef(g);
   if (!keepPosition) { state.seed = cellCenter(bx, by); marker.setLngLat(state.seed); }
+}
+
+/* ---------- русла та HAND (висота над руслом) ----------
+   1. Priority-flood (Barnes et al., 2014): заповнюємо западини й для кожної клітинки знаходимо,
+      куди з неї стікає вода (дерево стоку до краю зони). Порядок обробки — від гирл угору.
+   2. Площа водозбору: проходимо у зворотному порядку й накопичуємо площу вниз за течією.
+   3. Русло = клітинка з водозбором ≥ T, де T — 30 % водозбору річки в точці джерела (але не менше
+      STREAM_MIN_KM2): так руслами вважаються річки, співмірні з обраною, а дрібні притоки
+      затоплюються лише від підпору біля гирла. Для кожної клітинки ref = висота русла, у яке вона
+      стікає. «Уся річка»: клітинка під водою, якщо вона нижча за ref + підйом. */
+const STREAM_MIN_KM2 = 30, STREAM_SHARE = 0.3;
+const D8 = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+function computeHand(g) {
+  const { W, H, elev, rowArea } = g, N = W * H;
+  const order = new Int32Array(N), recv = new Int32Array(N).fill(-1), closed = new Uint8Array(N);
+  const fill = new Float32Array(N), pit = new Int32Array(N);
+  let hI = new Int32Array(1 << 16), hV = new Float32Array(1 << 16), hs = 0;
+  const push = (i, v) => {
+    if (hs === hI.length) { const a = new Int32Array(hs * 2), b = new Float32Array(hs * 2); a.set(hI); b.set(hV); hI = a; hV = b; }
+    let k = hs++;
+    while (k > 0) { const q = (k - 1) >> 1; if (hV[q] <= v) break; hI[k] = hI[q]; hV[k] = hV[q]; k = q; }
+    hI[k] = i; hV[k] = v;
+  };
+  const pop = () => {
+    const top = hI[0], li = hI[--hs], lv = hV[hs];
+    let k = 0;
+    for (;;) { let c = 2 * k + 1; if (c >= hs) break; if (c + 1 < hs && hV[c + 1] < hV[c]) c++; if (hV[c] >= lv) break; hI[k] = hI[c]; hV[k] = hV[c]; k = c; }
+    hI[k] = li; hV[k] = lv;
+    return top;
+  };
+  /* стартові клітинки: край зони та «дірки» без даних — туди вода витікає */
+  for (let i = 0; i < N; i++) {
+    const x = i % W, y = (i / W) | 0, e = elev[i];
+    if (x === 0 || y === 0 || x === W - 1 || y === H - 1 || e !== e) {
+      closed[i] = 1; fill[i] = e !== e ? -1e9 : e; push(i, fill[i]);
+    }
+  }
+  let k = 0, ph = 0, pt = 0;
+  while (hs || ph < pt) {
+    const c = ph < pt ? pit[ph++] : pop();
+    order[k++] = c;
+    const cx = c % W, cy = (c / W) | 0, fc = fill[c];
+    for (const [dx, dy] of D8) {
+      const x = cx + dx, y = cy + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      const n = y * W + x;
+      if (closed[n]) continue;
+      closed[n] = 1; recv[n] = c;
+      const e = elev[n];
+      if (e <= fc) { fill[n] = fc; pit[pt++] = n; } else { fill[n] = e; push(n, e); }
+    }
+  }
+  /* площа водозбору, км² */
+  const acc = fill;   // повторно використовуємо пам'ять
+  for (let i = 0; i < N; i++) acc[i] = rowArea[(i / W) | 0] / 1e6;
+  for (let j = k - 1; j >= 0; j--) { const c = order[j], r = recv[c]; if (r >= 0) acc[r] += acc[c]; }
+  g.flow = { order, recv, acc, k };
+  g.hand = new Float32Array(N).fill(-Infinity);
+}
+/* Висоти русел для поточної точки джерела (швидкий прохід, повторюється при зміні точки). */
+function computeRef(g) {
+  if (!g.flow || state.seedCell == null) return;
+  const { order, recv, acc, k } = g.flow, { elev, W, H } = g, ref = g.hand;
+  /* водозбір річки в точці джерела: максимум у радіусі ~300 м (на плесах і рівнинах стік розмазаний,
+     тож русло може проходити трохи збоку від точки) */
+  const sx = state.seedCell % g.W, sy = (state.seedCell / g.W) | 0, R = Math.max(3, Math.round(300 / g.cell));
+  let seedAcc = 0;
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    const x = sx + dx, y = sy + dy;
+    if (x >= 0 && y >= 0 && x < W && y < H) seedAcc = Math.max(seedAcc, acc[y * W + x]);
+  }
+  const T = Math.max(STREAM_MIN_KM2, STREAM_SHARE * seedAcc);
+  let streams = 0;
+  /* від гирл угору, тож русло нижче вже пораховане */
+  for (let j = 0; j < k; j++) {
+    const c = order[j], e = elev[c];
+    if (e !== e) { ref[c] = -Infinity; continue; }
+    if (acc[c] >= T) { ref[c] = e > 0 ? e : 0; streams++; }   // біля моря дно в даних може бути нижче 0
+    else ref[c] = recv[c] >= 0 ? ref[recv[c]] : -Infinity;   // стікає за край зони, не дійшовши до русла: невідомо
+  }
+  g.streams = streams; g.streamT = T; g.seedAcc = seedAcc;
 }
 
 /* ---------- flood model ---------- */
@@ -292,8 +377,24 @@ function compute() {
   const level = state.baseElev + state.rise;
   depth.fill(0);
 
-  if (state.mode === 'connected') {
-    /* Рівень води йде за руслом униз за течією: для кожної клітинки ref = найнижча висота,
+  if (state.mode === 'river') {
+    /* «Уся річка»: русло піднімається на rise уздовж усієї мережі, зв'язаної з точкою джерела. */
+    const N = W * H, ref = g.hand, rise = state.rise;
+    seen.fill(0);
+    let sp = 0;
+    const s0 = state.seedCell;
+    if (s0 != null && rise > 0 && elev[s0] < ref[s0] + rise) { stack[sp++] = s0; seen[s0] = 1; }
+    while (sp) {
+      const i = stack[--sp];
+      depth[i] = ref[i] + rise - elev[i];
+      const x = i % W;
+      if (x > 0)     { const n = i - 1; if (!seen[n] && elev[n] < ref[n] + rise) { seen[n] = 1; stack[sp++] = n; } }
+      if (x < W - 1) { const n = i + 1; if (!seen[n] && elev[n] < ref[n] + rise) { seen[n] = 1; stack[sp++] = n; } }
+      if (i >= W)    { const n = i - W; if (!seen[n] && elev[n] < ref[n] + rise) { seen[n] = 1; stack[sp++] = n; } }
+      if (i < N - W) { const n = i + W; if (!seen[n] && elev[n] < ref[n] + rise) { seen[n] = 1; stack[sp++] = n; } }
+    }
+  } else {
+    /* «Від точки»: рівень води йде за руслом униз за течією: для кожної клітинки ref = найнижча висота,
        через яку до неї дійшла вода від джерела; клітинка затоплена, якщо вона нижча за ref + підйом.
        Так долина нижче за течією не «тоне» на десятки метрів від одного рівня. Черга з уточненням
        (SPFA): ref клітинки лише зменшується, тож кожна клітинка в черзі не більше одного разу одночасно. */
@@ -320,8 +421,6 @@ function compute() {
       if (i < N - W) relax(i + W, r, lim);
     }
     for (let i = 0; i < N; i++) { if (ref[i] !== Infinity) { const d = ref[i] + rise - elev[i]; if (d > 0) depth[i] = d; } }
-  } else {
-    for (let i = 0; i < W * H; i++) { const e = elev[i]; if (e < level) depth[i] = level - e; }
   }
 
   /* Статистика лише по затопленій суші: наявні річки й водойми (маска OSM) не рахуємо. */
@@ -336,7 +435,7 @@ function compute() {
       if (d <= 0) continue;
       if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
       const o = i * 4;
-      if (water[i]) {                                    // наявна річка чи водойма під паводком
+      if (water[i] || elev[i] < 0) {                     // наявна річка, водойма чи море (дно в даних нижче 0)
         px[o] = riverColor[0]; px[o + 1] = riverColor[1]; px[o + 2] = riverColor[2]; px[o + 3] = riverColor[3];
         depth[i] = -1;
         continue;
@@ -355,7 +454,7 @@ function compute() {
   g.floodBox = maxX >= 0 ? { minX, maxX, minY, maxY } : null;
   g.touch = maxX >= 0 && (minX <= 1 || minY <= 1 || maxX >= W - 2 || maxY >= H - 2)
     ? { l: minX <= 1, r: maxX >= W - 2, t: minY <= 1, b: maxY >= H - 2 } : null;
-  const edge = g.touch && state.mode === 'connected' ? ' · вода дійшла до краю зони: збільште зону' : '';
+  const edge = g.touch ? ' · вода дійшла до краю зони: збільште зону' : '';
   setStatus(`${g.info} · розрахунок ${ms.toFixed(0)} мс${edge}`);
 
   outCanvas.toBlob(blob => {
@@ -385,7 +484,8 @@ function showStats(s) {
 function setStatus(t) { ui.status.textContent = t; }
 function updateLevelText() {
   ui.levelOut.textContent = `+${nf(state.rise, 1)} м`;
-  ui.absLevel.textContent = state.baseElev != null && !Number.isNaN(state.baseElev)
+  ui.absLevel.textContent = state.mode === 'river' ? 'Над руслом уздовж усієї річки'
+    : state.baseElev != null && !Number.isNaN(state.baseElev)
     ? `Біля джерела: ${nf(state.baseElev + state.rise, 1)} м над морем` : 'Біля джерела: — м над морем';
 }
 function setRise(v) { state.rise = v; ui.level.value = v; updateLevelText(); }
@@ -399,15 +499,16 @@ document.querySelectorAll('[data-rise]').forEach(btn => btn.addEventListener('cl
 
 function setMode(m, silent) {
   state.mode = m;
-  ui.mConnected.classList.toggle('on', m === 'connected');
-  ui.mBathtub.classList.toggle('on', m === 'bathtub');
-  ui.modelHint.textContent = m === 'connected'
-    ? 'Вода піднімається вздовж долини річки від точки джерела й заходить лише туди, куди може дійти по рельєфу.'
-    : 'Затоплюється все нижче рівня, навіть ізольовані низини (песимістичний сценарій).';
+  ui.mRiver.classList.toggle('on', m === 'river');
+  ui.mPoint.classList.toggle('on', m === 'point');
+  ui.modelHint.textContent = m === 'river'
+    ? 'Річка піднімається на заданий рівень уздовж усього русла — і вгору, і вниз за течією, разом із притоками.'
+    : 'Вода піднімається лише в точці джерела й стікає вниз за течією (як при прориві дамби).';
+  updateLevelText();
   if (!silent) compute();
 }
-ui.mConnected.onclick = () => setMode('connected');
-ui.mBathtub.onclick = () => setMode('bathtub');
+ui.mRiver.onclick = () => setMode('river');
+ui.mPoint.onclick = () => setMode('point');
 
 function setPicking(on) {
   state.picking = on;
@@ -574,7 +675,7 @@ ui.reset.onclick = () => {
   setPicking(false); setDrawing(false);
   document.querySelectorAll('.maplibregl-popup').forEach(p => p.remove());
   setRise(DEFAULT_RISE);
-  setMode('connected', true);
+  setMode('river', true);
   if (ui.t3d.checked) { ui.t3d.checked = false; map.setTerrain(null); }
   applyPreset(+ui.preset.value);
 };
