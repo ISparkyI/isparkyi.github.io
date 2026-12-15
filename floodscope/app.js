@@ -35,7 +35,7 @@ const ui = {
   preset: $('preset'), level: $('level'), levelOut: $('levelOut'), absLevel: $('absLevel'),
   area: $('sArea'), avg: $('sDepth'), vol: $('sVol'), max: $('sMax'),
   mConnected: $('mConnected'), mBathtub: $('mBathtub'), modelHint: $('modelHint'),
-  pickSeed: $('pickSeed'), t3d: $('t3d'), reset: $('reset'), zone: $('zone'), status: $('status'),
+  pickSeed: $('pickSeed'), t3d: $('t3d'), reset: $('reset'), zone: $('zone'), drawZone: $('drawZone'), status: $('status'),
 };
 PRESETS.forEach((p, i) => ui.preset.add(new Option(p.name, i)));
 
@@ -109,6 +109,17 @@ function regionAt([lng, lat], km, z) {
   const tx0 = Math.floor(px0 / 256), ty0 = Math.floor(py0 / 256);
   return { z, px0, py0, W, H, tx0, ty0, tnx: Math.floor((px0 + W - 1) / 256) - tx0 + 1, tny: Math.floor((py0 + H - 1) / 256) - ty0 + 1 };
 }
+/* Довільний прямокутник [захід, південь, схід, північ] на масштабі z. */
+function regionBox([w, s, e, n], z) {
+  const px0 = Math.floor(lng2x(w, z) * 256), py0 = Math.floor(lat2y(n, z) * 256);
+  const W = Math.max(1, Math.ceil(lng2x(e, z) * 256) - px0), H = Math.max(1, Math.ceil(lat2y(s, z) * 256) - py0);
+  const tx0 = Math.floor(px0 / 256), ty0 = Math.floor(py0 / 256);
+  return { z, px0, py0, W, H, tx0, ty0, tnx: Math.floor((px0 + W - 1) / 256) - tx0 + 1, tny: Math.floor((py0 + H - 1) / 256) - ty0 + 1 };
+}
+function regionBoxBest(box) {
+  for (let z = MAX_DEM_Z; z > 6; z--) { const r = regionBox(box, z); if (r.W * r.H <= MAX_CELLS) return r; }
+  return regionBox(box, 6);
+}
 /* Найдетальніший масштаб, за якого в зоні не більше MAX_CELLS клітинок. */
 function regionFor(lngLat, km) {
   for (let z = MAX_DEM_Z; z > 6; z--) { const r = regionAt(lngLat, km, z); if (r.W * r.H <= MAX_CELLS) return r; }
@@ -155,8 +166,10 @@ async function makeGrid(r, my, label) {
 async function loadRegion(snapM) {
   const my = ++state.buildSeq;
   state.loading = true;
-  const full = regionFor(state.seed, state.zoneKm);
-  const stages = [[regionAt(state.seed, state.zoneKm, full.z - 1), 'Швидкий перегляд'], [full, 'Уточнення']];
+  const box = state.customBox;
+  const full = box ? regionBoxBest(box) : regionFor(state.seed, state.zoneKm);
+  const quick = box ? regionBox(box, full.z - 1) : regionAt(state.seed, state.zoneKm, full.z - 1);
+  const stages = [[quick, 'Швидкий перегляд'], [full, 'Уточнення']];
   for (const [r, label] of stages) {
     const g = await makeGrid(r, my, label);
     if (!g || my !== state.buildSeq) return;
@@ -238,7 +251,7 @@ function cellCenter(gx, gy) {
 /* Знайти найнижчу точку поруч (русло): її висота — рівень води в річці. */
 function snapSeed(radiusM, keepPosition) {
   const g = state.grid, c = toCell(state.seed[0], state.seed[1]);
-  if (!c) return;
+  if (!c) { state.seedCell = null; state.baseElev = null; return; }   // точка джерела поза зоною
   const rad = Math.max(1, Math.round(radiusM / g.cell));
   let best = c.i, bestE = g.elev[c.i], bx = c.gx, by = c.gy;
   for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
@@ -411,12 +424,17 @@ function placeSeed(lngLat, snapM) {
   const c = toCell(...state.seed), g = state.grid;
   const margin = g ? 0.15 * Math.min(g.W, g.H) : 0;
   const deepInside = c && c.gx > margin && c.gy > margin && c.gx < g.W - margin && c.gy < g.H - margin;
+  if (state.customBox) {
+    if (c) { snapSeed(snapM, false); compute(); return; }
+    clearCustomZone();                        // точку поставили поза своєю зоною: повертаємось до квадрата навколо неї
+  }
   if (deepInside) { snapSeed(snapM, false); compute(); }
   else loadRegion(snapM);
 }
 marker.on('dragend', () => { const p = marker.getLngLat(); placeSeed([p.lng, p.lat], 60); });
 
 map.on('click', e => {
+  if (state.drawing) return;
   if (state.picking) {
     setPicking(false);
     const w = nearestWater([e.lngLat.lng, e.lngLat.lat], 60);
@@ -452,7 +470,7 @@ function nearestWater(lngLat, radiusPx) {
 function applyPreset(i) {
   const p = PRESETS[i];
   const my = ++state.buildSeq;
-  state.zoneKm = p.zoneKm; ui.zone.value = p.zoneKm;
+  state.zoneKm = p.zoneKm; state.customBox = null; ui.zone.value = p.zoneKm; setDrawing(false);
   state.seed = p.seed.slice();
   marker.setLngLat(state.seed).addTo(map);
   map.jumpTo({ center: p.center, zoom: p.zoom, pitch: ui.t3d.checked ? 55 : 0, bearing: 0 });
@@ -474,7 +492,75 @@ function regionTiles(lngLat, km) {
 }
 ui.preset.onchange = () => applyPreset(+ui.preset.value);
 /* Розмір зони обирає користувач: перебудовуємо сітку навколо поточної точки джерела. */
-ui.zone.onchange = () => { state.zoneKm = +ui.zone.value; loadRegion(2 * (state.grid ? state.grid.cell : 20)); };
+ui.zone.onchange = () => {
+  if (ui.zone.value === 'custom') { setDrawing(true); return; }
+  state.customBox = null; state.zoneKm = +ui.zone.value;
+  loadRegion(2 * (state.grid ? state.grid.cell : 20));
+};
+function clearCustomZone() { state.customBox = null; ui.zone.value = state.zoneKm; }
+
+/* ---------- своя зона: прямокутник, намальований на карті ---------- */
+const customOpt = new Option('Своя зона', 'custom');
+ui.zone.add(customOpt);
+function setDrawing(on) {
+  state.drawing = on;
+  ui.drawZone.classList.toggle('active', on);
+  ui.drawZone.textContent = on ? 'Затисніть і протягніть по карті… (Esc — скасувати)' : '▭ Намалювати свою зону';
+  document.body.classList.toggle('picking', on);
+  if (on) { setPicking(false); map.dragPan.disable(); map.boxZoom.disable(); map.touchZoomRotate.disable(); }
+  else {
+    map.dragPan.enable(); map.boxZoom.enable(); map.touchZoomRotate.enable();
+    drawStart = null; setDraft(null);
+    if (!state.customBox && ui.zone.value === 'custom') ui.zone.value = state.zoneKm;
+  }
+}
+ui.drawZone.onclick = () => setDrawing(!state.drawing);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.drawing) setDrawing(false); });
+let drawStart = null, drawLast = null;
+function boxOf(a, b) { return [Math.min(a.lng, b.lng), Math.min(a.lat, b.lat), Math.max(a.lng, b.lng), Math.max(a.lat, b.lat)]; }
+function setDraft(box) {
+  const data = box ? { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]], [box[0], box[1]]]] } }
+                   : { type: 'FeatureCollection', features: [] };
+  const src = map.getSource('draft');
+  if (src) src.setData(data);
+  else if (box) {
+    map.addSource('draft', { type: 'geojson', data });
+    map.addLayer({ id: 'draft-fill', type: 'fill', source: 'draft', paint: { 'fill-color': '#1f78d1', 'fill-opacity': 0.08 } });
+    map.addLayer({ id: 'draft-line', type: 'line', source: 'draft', paint: { 'line-color': '#1f78d1', 'line-width': 2 } });
+  }
+}
+function boxKm(b) {
+  const midLat = (b[1] + b[3]) / 2, kx = 111.32 * Math.cos(midLat * Math.PI / 180);
+  return [(b[2] - b[0]) * kx, (b[3] - b[1]) * 110.57];
+}
+const drawDown = e => { if (!state.drawing) return; e.preventDefault(); drawStart = drawLast = e.lngLat; };
+const drawMove = e => {
+  if (!state.drawing || !drawStart) return;
+  drawLast = e.lngLat;
+  const b = boxOf(drawStart, drawLast), [kx, ky] = boxKm(b);
+  setDraft(b);
+  setStatus(`Своя зона: ${kx.toFixed(1)} × ${ky.toFixed(1)} км`);
+};
+const drawUp = e => {
+  if (!state.drawing || !drawStart) return;
+  const b = boxOf(drawStart, drawLast), [kx, ky] = boxKm(b);
+  drawStart = null;
+  if (kx < 0.5 || ky < 0.5) { setDraft(null); setStatus('Зона замала: протягніть більший прямокутник.'); return; }
+  state.customBox = b;
+  ui.zone.value = 'custom';
+  setDrawing(false);
+  /* якщо точка джерела поза зоною — шукаємо річку в центрі зони */
+  const inBox = state.seed && state.seed[0] > b[0] && state.seed[0] < b[2] && state.seed[1] > b[1] && state.seed[1] < b[3];
+  if (!inBox) {
+    const c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+    const w = nearestWater(c, 400);
+    state.seed = w ? [w[0], w[1]] : c;
+    marker.setLngLat(state.seed);
+  }
+  loadRegion(inBox ? 2 * (state.grid ? state.grid.cell : 20) : 150);
+};
+map.on('mousedown', drawDown); map.on('mousemove', drawMove); map.on('mouseup', drawUp);
+map.on('touchstart', drawDown); map.on('touchmove', drawMove); map.on('touchend', drawUp);
 
 function set3d(on) {
   ui.t3d.checked = on;
@@ -485,7 +571,7 @@ ui.t3d.onchange = () => set3d(ui.t3d.checked);
 
 /* Скинути: початковий рівень, модель, вигляд і точку джерела для поточної території. */
 ui.reset.onclick = () => {
-  setPicking(false);
+  setPicking(false); setDrawing(false);
   document.querySelectorAll('.maplibregl-popup').forEach(p => p.remove());
   setRise(DEFAULT_RISE);
   setMode('connected', true);
