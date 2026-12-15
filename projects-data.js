@@ -162,6 +162,21 @@ const PROJECTS = [
     rating: "",
   },
   {
+    title: "FloodScope",
+    category: "web",
+    description: {
+      en: "A web platform for modelling flooding on an interactive map using real terrain data. Raise the water level above a river and instantly see which streets go under water, with flooded area, depth and water volume calculated live in the browser. Includes 3D terrain, ready-made scenarios and auto-detection of rivers from OpenStreetMap. Prototype of my diploma project.",
+      ua: "Вебплатформа для моделювання затоплення територій на інтерактивній карті за реальними даними рельєфу. Піднімаєш рівень води над річкою і одразу бачиш, які вулиці підуть під воду, а браузер рахує площу, глибину й об'єм води. Є 3D-рельєф, готові сценарії та автоматичний пошук річок з OpenStreetMap. Прототип моєї дипломної роботи.",
+    },
+    tags: ["JavaScript", "MapLibre GL", "GIS", "OpenStreetMap"],
+    video: "",
+    images: ["images/floodscope/fs_1.png", "images/floodscope/fs_2.png"],
+    demo: "floodscope/",
+    repo: "",
+    downloads: "",
+    rating: "",
+  },
+  {
     title: "Outside — Demo Trailer",
     category: "Global Game Jam",
     description: {

@@ -1,0 +1,64 @@
+:root{
+  --ink:#0f2236; --muted:#5b6f82; --line:#dbe4ec; --surface:#ffffff; --bg:#f3f7fa;
+  --accent:#1f78d1; --accent-ink:#fff; --water:#2f8fde;
+  --font:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font-family:var(--font);color:var(--ink);background:var(--bg)}
+#map{position:fixed;inset:0}
+
+.panel{
+  position:fixed;top:16px;left:16px;bottom:16px;width:340px;overflow:auto;
+  background:rgba(255,255,255,.96);backdrop-filter:blur(8px);
+  border:1px solid var(--line);border-radius:18px;box-shadow:0 10px 40px rgba(15,34,54,.18);
+  padding:18px 18px 12px;display:flex;flex-direction:column;gap:14px;z-index:2;
+}
+.brand{display:flex;align-items:center;gap:10px}
+.brand__logo{width:34px;height:34px;color:var(--water);flex:none}
+.brand h1{margin:0;font-size:19px;font-weight:800;letter-spacing:-.01em}
+.brand p{margin:0;font-size:12px;color:var(--muted)}
+.badge{margin-left:auto;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);background:#e6f1fb;border-radius:999px;padding:3px 8px}
+
+.block{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:12px}
+.lbl{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.big{font-family:var(--mono);font-size:22px;font-weight:600;color:var(--accent)}
+.small{font-size:12px;line-height:1.45;margin:0}
+.muted{color:var(--muted)}
+
+select{font:inherit;font-weight:600;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink)}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.scenarios{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.scenarios button,.seg button{font:inherit;font-size:11px;line-height:1.3;padding:7px 4px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+.scenarios button b{font-family:var(--mono);font-size:12px}
+.scenarios button:hover,.seg button:hover{border-color:var(--accent)}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.seg button{font-size:12px;font-weight:600;padding:8px}
+.seg button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn{font:inherit;font-size:13px;font-weight:700;padding:10px;border-radius:10px;border:1px dashed var(--accent);background:#f2f8fe;color:var(--accent);cursor:pointer}
+.btn.active{background:var(--accent);color:#fff;border-style:solid}
+.check{display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600;cursor:pointer}
+
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.stat{background:var(--bg);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column}
+.stat b{font-family:var(--mono);font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat span{font-size:11px;color:var(--muted)}
+.legend__bar{height:10px;border-radius:5px;background:linear-gradient(90deg,#bfe6ff 0%,#6cc0f5 10%,#2f8fde 30%,#1a5fb4 60%,#0b3a7a 100%)}
+.legend__ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:3px}
+
+details summary{cursor:pointer;font-size:13px;font-weight:700}
+.roadmap{margin:4px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:12.5px}
+.roadmap li{padding-left:22px;position:relative}
+.roadmap li::before{content:"○";position:absolute;left:2px;color:var(--muted)}
+.roadmap li.done::before{content:"✓";color:#1e9c62;font-weight:800}
+.status{margin:0;font-size:12px;color:var(--muted);font-family:var(--mono);border-top:1px solid var(--line);padding-top:10px}
+
+.seed-marker{width:26px;height:26px;border-radius:50% 50% 50% 0;background:#e0473b;transform:rotate(-45deg);border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.maplibregl-popup-content{font-family:var(--font);font-size:13px;border-radius:10px;padding:10px 12px}
+.maplibregl-popup-content b{font-family:var(--mono)}
+body.picking #map canvas{cursor:crosshair}
+
+@media (max-width:720px){
+  .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;max-height:46vh;border-radius:16px}
+}
