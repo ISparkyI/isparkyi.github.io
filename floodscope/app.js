@@ -9,15 +9,15 @@
 
 const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 const MAX_DEM_Z = 14;
-const REGION_R = 2.2;      // півширина зони розрахунку, у тайлах
+const MAX_CELLS = 3.2e6;     // не більше ~1800×1800 клітинок на зону
 
-/* demZ — масштаб тайлів висот: 13 ≈ 12 м на клітинку (зона ~15 км), 12 ≈ 25 м (зона ~30 км) */
+/* zoneKm — розмір зони розрахунку за замовчуванням (сторона квадрата, км) */
 const PRESETS = [
-  { name: 'Рівне — р. Устя',        center: [26.229, 50.6145], zoom: 13.5, demZ: 13, seed: [26.2227, 50.6187] },
-  { name: 'Дубно — р. Іква',        center: [25.745, 50.415],  zoom: 13.4, demZ: 13, seed: [25.7425, 50.4185] },
-  { name: 'Острог — р. Вілія',      center: [26.515, 50.335],  zoom: 13.2, demZ: 13, seed: [26.515, 50.343] },
-  { name: 'Київ — Дніпро, Оболонь', center: [30.515, 50.505],  zoom: 12.4, demZ: 12, seed: [30.535, 50.505] },
-  { name: 'Херсон — Дніпро',        center: [32.615, 46.645],  zoom: 12.2, demZ: 12, seed: [32.62, 46.625] },
+  { name: 'Рівне — р. Устя',        center: [26.229, 50.6145], zoom: 13.5, zoneKm: 20, seed: [26.2227, 50.6187] },
+  { name: 'Дубно — р. Іква',        center: [25.745, 50.415],  zoom: 13.4, zoneKm: 20, seed: [25.7425, 50.4185] },
+  { name: 'Острог — р. Вілія',      center: [26.515, 50.335],  zoom: 13.2, zoneKm: 20, seed: [26.515, 50.343] },
+  { name: 'Київ — Дніпро, Оболонь', center: [30.515, 50.505],  zoom: 12.4, zoneKm: 40, seed: [30.535, 50.505] },
+  { name: 'Херсон — Дніпро',        center: [32.615, 46.645],  zoom: 12.2, zoneKm: 40, seed: [32.62, 46.625] },
 ];
 const DEFAULT_RISE = 3;
 
@@ -35,12 +35,12 @@ const ui = {
   preset: $('preset'), level: $('level'), levelOut: $('levelOut'), absLevel: $('absLevel'),
   area: $('sArea'), avg: $('sDepth'), vol: $('sVol'), max: $('sMax'),
   mConnected: $('mConnected'), mBathtub: $('mBathtub'), modelHint: $('modelHint'),
-  pickSeed: $('pickSeed'), t3d: $('t3d'), reset: $('reset'), status: $('status'),
+  pickSeed: $('pickSeed'), t3d: $('t3d'), reset: $('reset'), zone: $('zone'), status: $('status'),
 };
 PRESETS.forEach((p, i) => ui.preset.add(new Option(p.name, i)));
 
 /* ---------- state ---------- */
-const state = { grid: null, seed: null, baseElev: null, seedCell: null, rise: DEFAULT_RISE, mode: 'connected', picking: false, buildSeq: 0, demZ: 13 };
+const state = { grid: null, seed: null, baseElev: null, seedCell: null, rise: DEFAULT_RISE, mode: 'connected', picking: false, buildSeq: 0, zoneKm: 20 };
 
 /* ---------- map ---------- */
 const p0 = PRESETS[0];
@@ -100,44 +100,53 @@ function loadTile(z, x, y) {
   return p;
 }
 
-/* Зона розрахунку навколо точки: тайли масштабу z. */
-function regionAround([lng, lat], z) {
-  const sx = lng2x(lng, z), sy = lat2y(lat, z);
-  const x0 = Math.floor(sx - REGION_R), y0 = Math.floor(sy - REGION_R);
-  return { z, x0, y0, nx: Math.floor(sx + REGION_R) - x0 + 1, ny: Math.floor(sy + REGION_R) - y0 + 1 };
+/* Зона розрахунку: квадрат km×km навколо точки на масштабі тайлів z, обрізаний точно по розміру.
+   px0/py0 — глобальні пікселі верхнього лівого кута, tx0..tx0+tnx — тайли, які треба завантажити. */
+function regionAt([lng, lat], km, z) {
+  const cellKm = EARTH / 1000 * Math.cos(lat * Math.PI / 180) / n2(z) / 256, half = km / 2 / cellKm;
+  const sx = lng2x(lng, z) * 256, sy = lat2y(lat, z) * 256;
+  const px0 = Math.floor(sx - half), py0 = Math.floor(sy - half), W = Math.ceil(2 * half), H = W;
+  const tx0 = Math.floor(px0 / 256), ty0 = Math.floor(py0 / 256);
+  return { z, px0, py0, W, H, tx0, ty0, tnx: Math.floor((px0 + W - 1) / 256) - tx0 + 1, tny: Math.floor((py0 + H - 1) / 256) - ty0 + 1 };
 }
-/* Та сама область, але на масштаб грубіше: у 4 рази менше тайлів, для швидкого перегляду. */
-function coarser(r) {
-  const x0 = r.x0 >> 1, y0 = r.y0 >> 1;
-  return { z: r.z - 1, x0, y0, nx: ((r.x0 + r.nx - 1) >> 1) - x0 + 1, ny: ((r.y0 + r.ny - 1) >> 1) - y0 + 1 };
+/* Найдетальніший масштаб, за якого в зоні не більше MAX_CELLS клітинок. */
+function regionFor(lngLat, km) {
+  for (let z = MAX_DEM_Z; z > 6; z--) { const r = regionAt(lngLat, km, z); if (r.W * r.H <= MAX_CELLS) return r; }
+  return regionAt(lngLat, km, 6);
 }
 
 async function makeGrid(r, my, label) {
   const list = [];
-  for (let ty = 0; ty < r.ny; ty++) for (let tx = 0; tx < r.nx; tx++) list.push([tx, ty]);
+  for (let ty = 0; ty < r.tny; ty++) for (let tx = 0; tx < r.tnx; tx++) list.push([tx, ty]);
   let done = 0;
-  const tiles = await Promise.all(list.map(([tx, ty]) => loadTile(r.z, r.x0 + tx, r.y0 + ty).then(t => {
+  const tiles = await Promise.all(list.map(([tx, ty]) => loadTile(r.z, r.tx0 + tx, r.ty0 + ty).then(t => {
     done++; if (my === state.buildSeq) setStatus(`${label}: рельєф ${done}/${list.length}`); return t;
   })));
   if (my !== state.buildSeq) return null;
 
-  const { z } = r, W = r.nx * 256, H = r.ny * 256, elev = new Float32Array(W * H).fill(NaN);
+  /* копіюємо з тайлів лише потрібний квадрат */
+  const { z, W, H } = r, elev = new Float32Array(W * H).fill(NaN);
+  const ox = r.px0 - r.tx0 * 256, oy = r.py0 - r.ty0 * 256;
   list.forEach(([tx, ty], k) => {
     const t = tiles[k]; if (!t) return;
-    for (let row = 0; row < 256; row++) elev.set(t.subarray(row * 256, row * 256 + 256), (ty * 256 + row) * W + tx * 256);
+    for (let row = 0; row < 256; row++) {
+      const y = ty * 256 + row - oy; if (y < 0 || y >= H) continue;
+      const xs = tx * 256 - ox, c0 = Math.max(0, -xs), c1 = Math.min(256, W - xs);
+      if (c1 > c0) elev.set(t.subarray(row * 256 + c0, row * 256 + c1), y * W + xs + c0);
+    }
   });
-  const rowArea = new Float64Array(H);   // площа однієї клітинки в рядку, м²
+  const x0 = r.px0 / 256, y0 = r.py0 / 256;        // кут зони в тайлових одиницях (дробових)
+  const rowArea = new Float64Array(H);              // площа однієї клітинки в рядку, м²
   for (let y = 0; y < H; y++) {
-    const lat = y2lat(r.y0 + (y + 0.5) / 256, z);
+    const lat = y2lat(y0 + (y + 0.5) / 256, z);
     const s = EARTH * Math.cos(lat * Math.PI / 180) / (n2(z) * 256);
     rowArea[y] = s * s;
   }
   const cell = Math.sqrt(rowArea[H >> 1]);
-  const km = (r.nx * 256 * cell / 1000).toFixed(0);
-  return { ...r, W, H, elev, rowArea, cell,
-    info: `зона ≈ ${km}×${km} км · клітинка ≈ ${cell.toFixed(0)} м`,
-    coords: [[x2lng(r.x0, z), y2lat(r.y0, z)], [x2lng(r.x0 + r.nx, z), y2lat(r.y0, z)],
-             [x2lng(r.x0 + r.nx, z), y2lat(r.y0 + r.ny, z)], [x2lng(r.x0, z), y2lat(r.y0 + r.ny, z)]],
+  return { z, x0, y0, W, H, elev, rowArea, cell, tiles: list.length,
+    info: `зона ≈ ${(W * cell / 1000).toFixed(0)}×${(H * cell / 1000).toFixed(0)} км · клітинка ≈ ${cell.toFixed(0)} м`,
+    coords: [[x2lng(x0, z), y2lat(y0, z)], [x2lng(x0 + W / 256, z), y2lat(y0, z)],
+             [x2lng(x0 + W / 256, z), y2lat(y0 + H / 256, z)], [x2lng(x0, z), y2lat(y0 + H / 256, z)]],
     depth: new Float32Array(W * H), stack: new Int32Array(W * H), seen: new Uint8Array(W * H),
     water: new Uint8Array(W * H), waterCount: -1 };
 }
@@ -145,16 +154,30 @@ async function makeGrid(r, my, label) {
 /* Завантажити зону навколо джерела: швидкий перегляд, потім повна якість. */
 async function loadRegion(snapM) {
   const my = ++state.buildSeq;
-  const full = regionAround(state.seed, state.demZ);
-  const stages = [[coarser(full), 'Швидкий перегляд'], [full, 'Уточнення']];
+  state.loading = true;
+  const full = regionFor(state.seed, state.zoneKm);
+  const stages = [[regionAt(state.seed, state.zoneKm, full.z - 1), 'Швидкий перегляд'], [full, 'Уточнення']];
   for (const [r, label] of stages) {
     const g = await makeGrid(r, my, label);
     if (!g || my !== state.buildSeq) return;
-    state.grid = g;
-    refreshWaterMask();
+    setGrid(g);
     snapSeed(snapM, false);
     snapM = 2 * g.cell;           // на наступному етапі лише уточнюємо висоту русла
+    if (r === full) state.loading = false;
     compute();
+  }
+}
+function setGrid(g) {
+  state.grid = g;
+  refreshWaterMask();
+  const ring = [...g.coords, g.coords[0]];
+  const data = { type: 'Feature', geometry: { type: 'LineString', coordinates: ring } };
+  const src = map.getSource('zone');
+  if (src) src.setData(data);
+  else {
+    map.addSource('zone', { type: 'geojson', data });
+    map.addLayer({ id: 'zone', type: 'line', source: 'zone',
+      paint: { 'line-color': '#1f78d1', 'line-width': 1.5, 'line-opacity': 0.55, 'line-dasharray': [3, 3] } }, LABELS_BEFORE);
   }
 }
 
@@ -290,7 +313,7 @@ function compute() {
 
   /* Статистика лише по затопленій суші: наявні річки й водойми (маска OSM) не рахуємо. */
   const riverColor = LUT[Math.min(240, Math.round(state.rise * 20))];
-  let area = 0, vol = 0, maxD = 0;
+  let area = 0, vol = 0, maxD = 0, minX = W, maxX = -1, minY = H, maxY = -1;
   const img = octx.createImageData(W, H), px = img.data;
   for (let y = 0; y < H; y++) {
     const a = rowArea[y], row = y * W;
@@ -298,6 +321,7 @@ function compute() {
       const i = row + x;
       const d = depth[i];
       if (d <= 0) continue;
+      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
       const o = i * 4;
       if (water[i]) {                                    // наявна річка чи водойма під паводком
         px[o] = riverColor[0]; px[o + 1] = riverColor[1]; px[o + 2] = riverColor[2]; px[o + 3] = riverColor[3];
@@ -314,7 +338,12 @@ function compute() {
   const ms = performance.now() - t0;
   showStats({ area, vol, maxD, avgD: area ? vol / area : 0 });
   updateLevelText();
-  setStatus(`${g.info} · розрахунок ${ms.toFixed(0)} мс`);
+  /* чи впирається вода в край зони (тоді зону треба розширити) */
+  g.floodBox = maxX >= 0 ? { minX, maxX, minY, maxY } : null;
+  g.touch = maxX >= 0 && (minX <= 1 || minY <= 1 || maxX >= W - 2 || maxY >= H - 2)
+    ? { l: minX <= 1, r: maxX >= W - 2, t: minY <= 1, b: maxY >= H - 2 } : null;
+  const edge = g.touch && state.mode === 'connected' ? ' · вода дійшла до краю зони: збільште зону' : '';
+  setStatus(`${g.info} · розрахунок ${ms.toFixed(0)} мс${edge}`);
 
   outCanvas.toBlob(blob => {
     const url = URL.createObjectURL(blob);
@@ -423,13 +452,13 @@ function nearestWater(lngLat, radiusPx) {
 function applyPreset(i) {
   const p = PRESETS[i];
   const my = ++state.buildSeq;
-  state.demZ = p.demZ;
+  state.zoneKm = p.zoneKm; ui.zone.value = p.zoneKm;
   state.seed = p.seed.slice();
   marker.setLngLat(state.seed).addTo(map);
   map.jumpTo({ center: p.center, zoom: p.zoom, pitch: ui.t3d.checked ? 55 : 0, bearing: 0 });
   setStatus('Пошук річки на карті…');
   /* Рельєф починаємо вантажити одразу, не чекаючи векторної карти. */
-  regionTiles(regionAround(state.seed, p.demZ));
+  regionTiles(state.seed, p.zoneKm);
   map.once('idle', () => {
     if (my !== state.buildSeq) return;
     const w = nearestWater(p.seed, 300);
@@ -438,11 +467,14 @@ function applyPreset(i) {
   });
 }
 /* Попереднє завантаження тайлів висот зони (грубих і повних) у кеш. */
-function regionTiles(r) {
-  for (const q of [coarser(r), r])
-    for (let ty = 0; ty < q.ny; ty++) for (let tx = 0; tx < q.nx; tx++) loadTile(q.z, q.x0 + tx, q.y0 + ty);
+function regionTiles(lngLat, km) {
+  const r = regionFor(lngLat, km);
+  for (const q of [regionAt(lngLat, km, r.z - 1), r])
+    for (let ty = 0; ty < q.tny; ty++) for (let tx = 0; tx < q.tnx; tx++) loadTile(q.z, q.tx0 + tx, q.ty0 + ty);
 }
 ui.preset.onchange = () => applyPreset(+ui.preset.value);
+/* Розмір зони обирає користувач: перебудовуємо сітку навколо поточної точки джерела. */
+ui.zone.onchange = () => { state.zoneKm = +ui.zone.value; loadRegion(2 * (state.grid ? state.grid.cell : 20)); };
 
 function set3d(on) {
   ui.t3d.checked = on;
@@ -461,7 +493,7 @@ ui.reset.onclick = () => {
   applyPreset(+ui.preset.value);
 };
 
-regionTiles(regionAround(p0.seed, p0.demZ));   // рельєф вантажиться ще до готовності карти
+regionTiles(p0.seed, p0.zoneKm);   // рельєф вантажиться ще до готовності карти
 map.on('load', () => { setupLayers(); updateLevelText(); applyPreset(0); });
 window.addEventListener('resize', () => map.setPadding(padFor()));
 window.__floodscope = { state, map };
